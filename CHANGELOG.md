@@ -1,5 +1,14 @@
 # Release History
 
+## [v22.1](https://github.com/smuehlst/circle-stdlib/releases/tag/v22.1)
+
+* Fixed 64-bit offsets in circle-newlib's `_lseek()` and `CGlueIO::LSeek()` so files >= 2 GB
+  work properly on AArch64, error returns are not truncated to 32 bits, and
+  offsets overflowing `off_t` or FatFs limits fail with `EOVERFLOW`
+  ([circle-newlib#2](https://github.com/smuehlst/circle-newlib/pull/2),
+  contributed by Jamie Honnaker).
+
+
 ## [v22](https://github.com/smuehlst/circle-stdlib/releases/tag/v22)
 
 * Update to [mbed TLS v4.2.0](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-4.2.0)
