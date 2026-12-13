@@ -1,11 +1,17 @@
 #include "testkernel.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <vector>
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -191,5 +197,91 @@ TEST_CASE("Directory iteration")
     catch (std::exception const &e)
     {
         FAIL("Exception in Directory iteration: " << e.what());
+    }
+}
+
+TEST_CASE("lseek and fseeko offset handling")
+{
+    fs::path const test_file = "lseek_test_file.txt";
+
+    try
+    {
+        if (fs::exists(test_file))
+        {
+            fs::remove(test_file);
+        }
+
+        {
+            std::ofstream ofs(test_file.string(), std::ios::binary);
+            ofs << "0123456789ABCDEF";
+            ofs.close();
+        }
+
+        REQUIRE(fs::exists(test_file));
+        REQUIRE(fs::file_size(test_file) == 16);
+
+        int const fd = open(test_file.c_str(), O_RDONLY);
+        REQUIRE(fd >= 0);
+
+        // Basic SEEK_SET, SEEK_CUR, SEEK_END
+        REQUIRE(lseek(fd, 5, SEEK_SET) == 5);
+        REQUIRE(lseek(fd, 3, SEEK_CUR) == 8);
+        REQUIRE(lseek(fd, -2, SEEK_CUR) == 6);
+        REQUIRE(lseek(fd, 0, SEEK_END) == 16);
+        REQUIRE(lseek(fd, -4, SEEK_END) == 12);
+
+        // Negative / invalid seeks must return (off_t)-1 (not 0xffffffff) with EINVAL
+        errno = 0;
+        REQUIRE(lseek(fd, -1, SEEK_SET) == static_cast<off_t>(-1));
+        REQUIRE(errno == EINVAL);
+
+        errno = 0;
+        REQUIRE(lseek(fd, -100, SEEK_END) == static_cast<off_t>(-1));
+        REQUIRE(errno == EINVAL);
+
+        errno = 0;
+        REQUIRE(lseek(fd, 0, 99) == static_cast<off_t>(-1));
+        REQUIRE(errno == EINVAL);
+
+        // Signed off_t overflow in SEEK_CUR / SEEK_END must fail with EOVERFLOW
+        off_t const max_off = std::numeric_limits<off_t>::max();
+        REQUIRE(lseek(fd, 1, SEEK_SET) == 1);
+
+        errno = 0;
+        REQUIRE(lseek(fd, max_off, SEEK_CUR) == static_cast<off_t>(-1));
+        REQUIRE(errno == EOVERFLOW);
+
+        errno = 0;
+        REQUIRE(lseek(fd, max_off, SEEK_END) == static_cast<off_t>(-1));
+        REQUIRE(errno == EOVERFLOW);
+
+        // 4 GB offset on 64-bit off_t must fail with EOVERFLOW (not truncate to 0)
+        if constexpr (sizeof(off_t) > 4)
+        {
+            off_t const four_gb = static_cast<off_t>(0x100000000LL);
+            errno = 0;
+            REQUIRE(lseek(fd, four_gb, SEEK_SET) == static_cast<off_t>(-1));
+            REQUIRE(errno == EOVERFLOW);
+        }
+
+        REQUIRE(close(fd) == 0);
+
+        // fseeko / ftello round-trip
+        FILE * const fp = fopen(test_file.c_str(), "rb");
+        REQUIRE(fp != nullptr);
+        REQUIRE(fseeko(fp, 10, SEEK_SET) == 0);
+        REQUIRE(ftello(fp) == 10);
+        REQUIRE(fgetc(fp) == 'A');
+        REQUIRE(fseeko(fp, -2, SEEK_END) == 0);
+        REQUIRE(ftello(fp) == 14);
+        REQUIRE(fgetc(fp) == 'E');
+        REQUIRE(fclose(fp) == 0);
+
+        fs::remove(test_file);
+        REQUIRE_FALSE(fs::exists(test_file));
+    }
+    catch (std::exception const &e)
+    {
+        FAIL("Exception in lseek and fseeko offset handling: " << e.what());
     }
 }
