@@ -455,6 +455,7 @@ echo "CFLAGS_ISYSTEM='$CFLAGS_ISYSTEM'"
             echo "LDFLAGS += -Wl,--no-dependent-libraries"
         else
             echo "LDFLAGS += --eh-frame-hdr"
+            echo "CPPFLAGS += -Wno-alloc-size-larger-than -Wno-stringop-overflow"
         fi
         echo "DEFINE += -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L"
         echo 'CIRCLE_STDLIB_LIBS = \'
