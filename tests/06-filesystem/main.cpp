@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -9,8 +10,11 @@
 #include <system_error>
 #include <vector>
 
+#include <circle/timer.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -284,4 +288,187 @@ TEST_CASE("lseek and fseeko offset handling")
     {
         FAIL("Exception in lseek and fseeko offset handling: " << e.what());
     }
+}
+
+TEST_CASE("File times in stat, fstat, utimes and utimensat")
+{
+    fs::path const test_file = "filetime_test.txt";
+    fs::path const test_dir = "filetime_test_dir";
+
+    CTimer * const timer = CTimer::Get();
+    int const saved_tz = timer->GetTimeZone();
+    unsigned const saved_time = timer->GetTime();
+
+    try
+    {
+        if (fs::exists(test_file))
+        {
+            fs::remove(test_file);
+        }
+        if (fs::exists(test_dir))
+        {
+            remove_all_manual(test_dir);
+        }
+
+        // Use a non-zero timezone (UTC+1) and a known UTC wall time
+        REQUIRE(timer->SetTimeZone(60));
+        unsigned const base_utc = 1750000000U; // 2025-06-15 15:06:40 UTC
+        REQUIRE(timer->SetTime(base_utc, FALSE));
+
+        // Create file and verify stat() and fstat() report the current timestamp
+        {
+            std::ofstream ofs(test_file.string(), std::ios::binary);
+            ofs << "timestamps";
+            ofs.close();
+        }
+
+        struct stat st {};
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime >= static_cast<time_t>(base_utc - 2));
+        REQUIRE(st.st_mtime <= static_cast<time_t>(base_utc + 10));
+        REQUIRE(st.st_atime == st.st_mtime);
+        REQUIRE(st.st_ctime == st.st_mtime);
+        REQUIRE(st.st_mtim.tv_nsec == 0);
+
+        int const fd = open(test_file.c_str(), O_RDONLY);
+        REQUIRE(fd >= 0);
+        struct stat fst {};
+        REQUIRE(fstat(fd, &fst) == 0);
+        REQUIRE(fst.st_mtime == st.st_mtime);
+        REQUIRE(fst.st_atime == st.st_atime);
+        REQUIRE(fst.st_ctime == st.st_ctime);
+        REQUIRE(close(fd) == 0);
+
+        // utimes() on a file (odd second must round down to 2-second FAT resolution)
+        time_t const target_odd = static_cast<time_t>(1700000001L);
+        struct timeval tv[2] = { { 1600000000L, 0 }, { target_odd, 0 } };
+        REQUIRE(utimes(test_file.c_str(), tv) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime == target_odd - 1);
+
+        // utimes() with nullptr sets current time
+        REQUIRE(utimes(test_file.c_str(), nullptr) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime >= static_cast<time_t>(base_utc - 2));
+        REQUIRE(st.st_mtime <= static_cast<time_t>(base_utc + 10));
+
+        // utimes() on a directory
+        REQUIRE(fs::create_directory(test_dir));
+        time_t const dir_time = static_cast<time_t>(1704067200L); // 2024-01-01 00:00:00 UTC
+        struct timeval dir_tv[2] = { { dir_time, 0 }, { dir_time, 0 } };
+        REQUIRE(utimes(test_dir.c_str(), dir_tv) == 0);
+        REQUIRE(stat(test_dir.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime == dir_time);
+
+        // utimes() invalid tv_usec validation for both times[0] and times[1]
+        struct timeval bad_tv[2] = { { dir_time, -1 }, { dir_time, 0 } };
+        errno = 0;
+        REQUIRE(utimes(test_file.c_str(), bad_tv) == -1);
+        REQUIRE(errno == EINVAL);
+
+        bad_tv[0].tv_usec = 1000000;
+        errno = 0;
+        REQUIRE(utimes(test_file.c_str(), bad_tv) == -1);
+        REQUIRE(errno == EINVAL);
+
+        bad_tv[0].tv_usec = 0;
+        bad_tv[1].tv_usec = -1;
+        errno = 0;
+        REQUIRE(utimes(test_file.c_str(), bad_tv) == -1);
+        REQUIRE(errno == EINVAL);
+
+        // utimes() out-of-range dates
+        struct timeval pre1980_tv[2] = { { 0, 0 }, { 1000, 0 } };
+        errno = 0;
+        REQUIRE(utimes(test_file.c_str(), pre1980_tv) == -1);
+        REQUIRE(errno == EINVAL);
+
+        if constexpr (sizeof(time_t) > 4)
+        {
+            // Year 2108, LLONG_MAX, and year 2^32 + 2000 wraparound trap
+            time_t const out_of_range[] = {
+                static_cast<time_t>(4354819200LL),
+                std::numeric_limits<time_t>::max(),
+                std::numeric_limits<time_t>::min(),
+                static_cast<time_t>(135536077762012800LL)
+            };
+            for (time_t const bad_t : out_of_range)
+            {
+                struct timeval oor_tv[2] = { { 0, 0 }, { bad_t, 0 } };
+                errno = 0;
+                REQUIRE(utimes(test_file.c_str(), oor_tv) == -1);
+                REQUIRE(errno == EINVAL);
+            }
+        }
+
+        // utimensat() explicit time and AT_SYMLINK_NOFOLLOW
+        time_t const ts_target = static_cast<time_t>(1710000000L);
+        struct timespec ts[2] = { { 0, UTIME_OMIT }, { ts_target, 0 } };
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), ts, 0) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime == ts_target);
+
+        time_t const ts_target2 = static_cast<time_t>(1720000000L);
+        ts[1].tv_sec = ts_target2;
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), ts, AT_SYMLINK_NOFOLLOW) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime == ts_target2);
+
+        // utimensat() with UTIME_OMIT leaves mtime unchanged and checks existence
+        struct timespec omit_ts[2] = { { 0, UTIME_OMIT }, { 0, UTIME_OMIT } };
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), omit_ts, 0) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime == ts_target2);
+
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, "no_such_file_for_utimensat.txt", omit_ts, 0) == -1);
+        REQUIRE(errno == ENOENT);
+
+        // utimensat() with UTIME_NOW and nullptr
+        struct timespec now_ts[2] = { { 0, UTIME_OMIT }, { 0, UTIME_NOW } };
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), now_ts, 0) == 0);
+        REQUIRE(stat(test_file.c_str(), &st) == 0);
+        REQUIRE(st.st_mtime >= static_cast<time_t>(base_utc - 2));
+
+        // utimensat() error cases: invalid flags, non-AT_FDCWD, invalid times[0] / times[1]
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), ts, AT_SYMLINK_NOFOLLOW << 1) == -1);
+        REQUIRE(errno == EINVAL);
+
+        errno = 0;
+        REQUIRE(utimensat(3, test_file.c_str(), ts, 0) == -1);
+        REQUIRE(errno == ENOTSUP);
+
+        struct timespec bad_ts[2] = { { 0, -5 }, { 0, UTIME_OMIT } };
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), bad_ts, 0) == -1);
+        REQUIRE(errno == EINVAL);
+
+        bad_ts[0].tv_nsec = 0;
+        bad_ts[1].tv_nsec = 1000000000L;
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, test_file.c_str(), bad_ts, 0) == -1);
+        REQUIRE(errno == EINVAL);
+
+        // std::filesystem::last_write_time() round-trip
+        auto const initial_ft = fs::last_write_time(test_file);
+        auto const shifted_ft = initial_ft - std::chrono::seconds(120);
+        fs::last_write_time(test_file, shifted_ft);
+        REQUIRE(fs::last_write_time(test_file) == shifted_ft);
+
+        // Cleanup
+        fs::remove(test_file);
+        remove_all_manual(test_dir);
+        REQUIRE_FALSE(fs::exists(test_file));
+        REQUIRE_FALSE(fs::exists(test_dir));
+    }
+    catch (std::exception const &e)
+    {
+        timer->SetTimeZone(saved_tz);
+        timer->SetTime(saved_time, TRUE);
+        FAIL("Exception in File times test: " << e.what());
+    }
+
+    timer->SetTimeZone(saved_tz);
+    timer->SetTime(saved_time, TRUE);
 }
