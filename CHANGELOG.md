@@ -2,6 +2,10 @@
 
 ## [v22.1](https://github.com/smuehlst/circle-stdlib/releases/tag/v22.1)
 
+* Implemented file timestamps in circle-newlib's `stat()`/`fstat()`, `utimes()`,
+  and `utimensat()`, and exposed `UTIME_NOW` and `UTIME_OMIT` in `<sys/stat.h>`
+  ([circle-newlib#3](https://github.com/smuehlst/circle-newlib/pull/3),
+  contributed by Jamie Honnaker).
 * Fixed 64-bit offsets in circle-newlib's `_lseek()` and `CGlueIO::LSeek()` so files >= 2 GB
   work properly on AArch64, error returns are not truncated to 32 bits, and
   offsets overflowing `off_t` or FatFs limits fail with `EOVERFLOW`
