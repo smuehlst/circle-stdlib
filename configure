@@ -357,7 +357,7 @@ if [ $DEBUG -eq 1 ]
 then
     CFLAGS_FOR_TARGET="$ARCH -D__circle__ -DRASPPI=$RASPBERRYPI $CIRCLE_DEFINES -O0 -g -Wno-parentheses $KASAN_CFLAGS"
 else
-    CFLAGS_FOR_TARGET="$ARCH -D__circle__ -DRASPPI=$RASPBERRYPI $CIRCLE_DEFINES -g -Wno-parentheses $KASAN_CFLAGS"
+    CFLAGS_FOR_TARGET="$ARCH -D__circle__ -DRASPPI=$RASPBERRYPI $CIRCLE_DEFINES -O2 -g -Wno-parentheses $KASAN_CFLAGS"
 fi
 if [ $CLANG -eq 1 ]
 then
