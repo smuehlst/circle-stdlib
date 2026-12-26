@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <circle/timer.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -471,4 +472,102 @@ TEST_CASE("File times in stat, fstat, utimes and utimensat")
 
     timer->SetTimeZone(saved_tz);
     timer->SetTime(saved_time, TRUE);
+}
+
+TEST_CASE("ENOENT for missing directories and invalid drives")
+{
+    char const * const paths[] = {
+        "/no_such_dir/file.txt",
+        "no_such_dir/file.txt",
+        "9:/file.txt",
+        "BOGUS:/file.txt"
+    };
+
+    time_t const valid_time = static_cast<time_t>(1704067200L);
+    struct timeval const tv[2] = { { valid_time, 0 }, { valid_time, 0 } };
+    struct timespec const ts[2] = { { 0, UTIME_OMIT }, { valid_time, 0 } };
+    struct timespec const omit_ts[2] = { { 0, UTIME_OMIT }, { 0, UTIME_OMIT } };
+
+    for (char const * const path : paths)
+    {
+        CAPTURE(path);
+
+        errno = 0;
+        REQUIRE(open(path, O_RDONLY) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(open(path, O_CREAT | O_WRONLY, 0666) == -1);
+        REQUIRE(errno == ENOENT);
+
+        struct stat st {};
+        errno = 0;
+        REQUIRE(stat(path, &st) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(lstat(path, &st) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(truncate(path, 0) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(unlink(path) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(rmdir(path) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(utimes(path, tv) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, path, ts, 0) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(utimensat(AT_FDCWD, path, omit_ts, 0) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(mknod(path, S_IFREG | 0666, 0) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(mkdir(path, 0777) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(rename(path, "renamed_target.txt") == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(chdir(path) == -1);
+        REQUIRE(errno == ENOENT);
+
+        errno = 0;
+        REQUIRE(opendir(path) == nullptr);
+        REQUIRE(errno == ENOENT);
+    }
+
+    // Verify mknod() succeeds for a new file and returns EEXIST if it exists
+    char const * const mknod_file = "mknod_test_file.txt";
+    if (fs::exists(mknod_file))
+    {
+        fs::remove(mknod_file);
+    }
+
+    REQUIRE(mknod(mknod_file, S_IFREG | 0666, 0) == 0);
+    REQUIRE(fs::exists(mknod_file));
+
+    errno = 0;
+    REQUIRE(mknod(mknod_file, S_IFREG | 0666, 0) == -1);
+    REQUIRE(errno == EEXIST);
+
+    fs::remove(mknod_file);
+    REQUIRE_FALSE(fs::exists(mknod_file));
 }

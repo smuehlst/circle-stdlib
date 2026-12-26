@@ -2,6 +2,12 @@
 
 ## [v22.1](https://github.com/smuehlst/circle-stdlib/releases/tag/v22.1)
 
+* Fixed circle-newlib's `open()`, `stat()`, `truncate()`, `unlink()`, `utimes()`,
+  and `utimensat()` to set `errno` to `ENOENT` instead of `ENOTDIR` for paths
+  with a missing directory, and consistently mapped `FR_INVALID_DRIVE` to `ENOENT`
+  across FatFs-backed filesystem calls
+  ([circle-newlib#4](https://github.com/smuehlst/circle-newlib/pull/4),
+  contributed by Jamie Honnaker).
 * Implemented file timestamps in circle-newlib's `stat()`/`fstat()`, `utimes()`,
   and `utimensat()`, and exposed `UTIME_NOW` and `UTIME_OMIT` in `<sys/stat.h>`
   ([circle-newlib#3](https://github.com/smuehlst/circle-newlib/pull/3),

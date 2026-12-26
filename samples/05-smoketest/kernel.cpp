@@ -430,9 +430,10 @@ void CKernel::IoTest(void)
     }
 
     {
+        errno = 0;
         int non_existing_unlink_result = unlink("no such directory/no such file");
 
-        if (non_existing_unlink_result != -1 || errno != ENOTDIR)
+        if (non_existing_unlink_result != -1 || errno != ENOENT)
         {
             mLogger.Write(GetKernelName(), LogError,
                           "unlink () of non-existing file with path: unexpected result "
@@ -441,6 +442,7 @@ void CKernel::IoTest(void)
             exit(1);
         }
 
+        errno = 0;
         non_existing_unlink_result = unlink("no such file");
 
         if (non_existing_unlink_result != -1 || errno != ENOENT)
