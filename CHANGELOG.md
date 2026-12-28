@@ -2,6 +2,13 @@
 
 ## [v22.1](https://github.com/smuehlst/circle-stdlib/releases/tag/v22.1)
 
+* Enabled `HAVE_BLKSIZE` for Circle targets in circle-newlib and increased
+  `st_blksize` in `stat()` from 512 to 4096 bytes so `FILE` streams use 4 KB
+  buffers instead of 1 KB `BUFSIZ` buffers, significantly speeding up sequential
+  SD card I/O while keeping `st_blocks` in 512-byte units and leaving console,
+  pipe, and socket buffers at 1 KB
+  ([circle-newlib#5](https://github.com/smuehlst/circle-newlib/pull/5),
+  contributed by Jamie Honnaker).
 * Fixed circle-newlib's `open()`, `stat()`, `truncate()`, `unlink()`, `utimes()`,
   and `utimensat()` to set `errno` to `ENOENT` instead of `ENOTDIR` for paths
   with a missing directory, and consistently mapped `FR_INVALID_DRIVE` to `ENOENT`

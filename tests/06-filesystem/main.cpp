@@ -571,3 +571,70 @@ TEST_CASE("ENOENT for missing directories and invalid drives")
     fs::remove(mknod_file);
     REQUIRE_FALSE(fs::exists(mknod_file));
 }
+
+TEST_CASE("stat st_blksize, st_blocks, and stdio 4 KB buffering")
+{
+    fs::path const test_file = "blksize_test.bin";
+    constexpr size_t file_size = 10000; // spans multiple 4 KB buffers; not a multiple of 512
+
+    if (fs::exists(test_file))
+    {
+        fs::remove(test_file);
+    }
+
+    // Write a deterministic pattern across multiple 4 KB blocks via stdio
+    std::vector<unsigned char> expected(file_size);
+    for (size_t i = 0; i < file_size; ++i)
+    {
+        expected[i] = static_cast<unsigned char>((i * 37U + 13U) & 0xffU);
+    }
+
+    FILE * const wfp = fopen(test_file.c_str(), "wb");
+    REQUIRE(wfp != nullptr);
+    REQUIRE(fwrite(expected.data(), 1, file_size, wfp) == file_size);
+    REQUIRE(fclose(wfp) == 0);
+
+    // Verify stat() reports 4096-byte preferred I/O block size and 512-byte st_blocks units
+    struct stat st {};
+    REQUIRE(stat(test_file.c_str(), &st) == 0);
+    REQUIRE(st.st_size == static_cast<off_t>(file_size));
+    REQUIRE(st.st_blksize == 4096);
+    REQUIRE(st.st_blocks == static_cast<blkcnt_t>((file_size + 511) / 512));
+
+    // Verify fstat() agrees with stat()
+    int const fd = open(test_file.c_str(), O_RDONLY);
+    REQUIRE(fd >= 0);
+    struct stat fst {};
+    REQUIRE(fstat(fd, &fst) == 0);
+    REQUIRE(fst.st_blksize == 4096);
+    REQUIRE(fst.st_blocks == st.st_blocks);
+    REQUIRE(close(fd) == 0);
+
+    // Verify stdio read and fseeko across 4 KB block boundaries
+    FILE * const rfp = fopen(test_file.c_str(), "rb");
+    REQUIRE(rfp != nullptr);
+
+    std::vector<unsigned char> actual(file_size);
+    REQUIRE(fread(actual.data(), 1, file_size, rfp) == file_size);
+    REQUIRE(actual == expected);
+
+    // Seek across 4 KB boundaries and verify bytes
+    size_t const probe_offsets[] = { 0, 511, 512, 4095, 4096, 4097, 8191, 8192, file_size - 1 };
+    for (size_t const off : probe_offsets)
+    {
+        CAPTURE(off);
+        REQUIRE(fseeko(rfp, static_cast<off_t>(off), SEEK_SET) == 0);
+        REQUIRE(ftello(rfp) == static_cast<off_t>(off));
+        int const ch = fgetc(rfp);
+        REQUIRE(ch == static_cast<int>(expected[off]));
+    }
+    REQUIRE(fclose(rfp) == 0);
+
+    // Verify console descriptor reports st_blksize == 0 (falls back to BUFSIZ)
+    struct stat console_st {};
+    REQUIRE(fstat(STDIN_FILENO, &console_st) == 0);
+    REQUIRE(console_st.st_blksize == 0);
+
+    fs::remove(test_file);
+    REQUIRE_FALSE(fs::exists(test_file));
+}
